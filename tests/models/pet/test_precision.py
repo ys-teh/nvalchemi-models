@@ -667,6 +667,18 @@ def test_optimized_execution_predictor_matches_canonical(compile_derivatives):
         assert error <= 1e-4 * scale, f"{name}: max|d|={error:.3g} max={scale:.3g}"
     energy_error = float((actual["energy"] - expected["energy"]).abs().max())
     assert energy_error <= 2e-5 * float(expected["energy"].abs().max())
+    if not compile_derivatives:
+        _, second_system = _water_inputs("cuda", side=2, seed=1)
+        second_batch = second_system.predictor_batch
+        actual_second = make_predictor(execution, second_batch, request)(second_batch)
+        expected_second = make_predictor(model, second_batch, request)(second_batch)
+        for name in ("energy", "forces", "stress"):
+            scale = float(expected_second[name].abs().max())
+            torch.testing.assert_close(
+                actual_second[name], expected_second[name], rtol=0.0, atol=1e-4 * scale
+            )
+        assert actual_second["neighbor_overflow"].tolist() == [False]
+
     with (
         torch.autocast("cuda"),
         pytest.raises(RuntimeError, match="CUDA autocast is unsupported for FastF32"),

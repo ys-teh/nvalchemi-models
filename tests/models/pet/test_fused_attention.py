@@ -610,5 +610,5 @@ def test_rejections() -> None:
     # Source weights mutated after packing.
     with torch.no_grad():
         module.output_linear.weight.add_(1.0)
-    with pytest.raises(RuntimeError, match="modified after preparation"):
+    with pytest.raises(RuntimeError, match="weight changed after preparation"):
         fused(tokens.detach(), layout, double_backward=False)

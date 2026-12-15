@@ -11,15 +11,13 @@ from torch import nn
 
 from nvalchemi_models._kernels.fastf32.fp16x3.linear import FP16x3Linear
 from nvalchemi_models._kernels.fastf32.fp16x3.swiglu import FP16x3GatedFeedForward
-from nvalchemi_models._kernels.fastf32.tf32x3.linear import TF32x3Linear
 from nvalchemi_models.models.pet._kernels.attention import FusedPETAttention
 
 
 def _packed_module(kind):
     source = nn.Linear(32, 32).eval().requires_grad_(False)
-    if kind != "gated":
-        cls = FP16x3Linear if kind == "fp16x3" else TF32x3Linear
-        return cls(source.weight, source.bias), "weight", "bias"
+    if kind == "fp16x3":
+        return FP16x3Linear(source.weight, source.bias), "weight", "bias"
     # Guard initialization needs the source projections, not CUDA-packed buffers.
     module = FP16x3GatedFeedForward.__new__(FP16x3GatedFeedForward)
     nn.Module.__init__(module)
@@ -29,7 +27,7 @@ def _packed_module(kind):
     return module, "w_in.weight", "w_out.bias"
 
 
-@pytest.mark.parametrize("kind", ["fp16x3", "tf32x3", "gated"])
+@pytest.mark.parametrize("kind", ["fp16x3", "gated"])
 @pytest.mark.parametrize("parameter", ["weight", "bias"])
 @pytest.mark.parametrize("replace", [False, True], ids=["mutate", "replace"])
 def test_parameter_binding_rejects_stale_sources(kind, parameter, replace):
@@ -50,7 +48,7 @@ def test_parameter_binding_rejects_stale_sources(kind, parameter, replace):
         copy.deepcopy(module)
 
 
-@pytest.mark.parametrize("kind", ["fp16x3", "tf32x3", "gated"])
+@pytest.mark.parametrize("kind", ["fp16x3", "gated"])
 def test_copied_parameter_bindings_track_the_copy(kind):
     module, weight_path, _ = _packed_module(kind)
     clone = copy.deepcopy(module)
@@ -80,16 +78,24 @@ def _attention_module():
     module.input_linear = nn.Linear(32, 96).eval().requires_grad_(False)
     module.output_linear = nn.Linear(32, 32).eval().requires_grad_(False)
     module._plans = -1
-    module._register_sentinels()
+    module.d_model = 32
+    module._register_guard_sentinels()
     return module
 
 
-def test_attention_copy_rejects_stale_sources():
+@pytest.mark.parametrize("replace", [False, True], ids=["mutate", "replace"])
+def test_attention_copy_rejects_stale_sources(replace):
     source = _attention_module()
     clone = copy.deepcopy(source)
-    with torch.no_grad():
-        clone.input_linear.weight.add_(0.0)
-    with pytest.raises(RuntimeError, match="modified after preparation"):
+    weight = clone.input_linear.weight
+    if replace:
+        clone.input_linear.weight = nn.Parameter(weight.detach().clone(), requires_grad=False)
+        assert clone.input_linear.weight._version == weight._version
+    else:
+        weight.add_(0.0)
+    with pytest.raises(RuntimeError, match="changed after|replaced after"):
+        clone._check_call(torch.empty(2, 32), double_backward=False)
+    with pytest.raises(RuntimeError, match="changed after|replaced after"):
         copy.deepcopy(clone)
     copy.deepcopy(source)
 

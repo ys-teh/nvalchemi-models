@@ -13,11 +13,34 @@ Layout:
 - ``../sm90``: Hopper WGMMA kernels and their gated output operations.
 """
 
-from nvalchemi_models._kernels.fastf32.fp16x3._backends import (
-    fp16x3_unsupported_reason,
-    gemm_fp16x3,
-)
-from nvalchemi_models._kernels.fastf32.fp16x3.linear import FP16x3Linear
-from nvalchemi_models._kernels.fastf32.fp16x3.packed_weights import pack_fp16x3_weights
+from __future__ import annotations
+
+from importlib import import_module
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from nvalchemi_models._kernels.fastf32.fp16x3._backends import (
+        fp16x3_unsupported_reason,
+        gemm_fp16x3,
+    )
+    from nvalchemi_models._kernels.fastf32.fp16x3.linear import FP16x3Linear
+    from nvalchemi_models._kernels.fastf32.fp16x3.packed_weights import pack_fp16x3_weights
 
 __all__ = ("FP16x3Linear", "fp16x3_unsupported_reason", "gemm_fp16x3", "pack_fp16x3_weights")
+
+_EXPORT_MODULES = {
+    "FP16x3Linear": ".linear",
+    "fp16x3_unsupported_reason": "._backends",
+    "gemm_fp16x3": "._backends",
+    "pack_fp16x3_weights": ".packed_weights",
+}
+
+
+def __getattr__(name: str) -> Any:
+    """Load FP16x3 exports after the architecture declarations are ready."""
+    module = _EXPORT_MODULES.get(name)
+    if module is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    value = getattr(import_module(module, __name__), name)
+    globals()[name] = value
+    return value

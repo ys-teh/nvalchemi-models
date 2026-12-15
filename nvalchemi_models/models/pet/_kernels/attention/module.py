@@ -14,8 +14,11 @@ from typing import TYPE_CHECKING, Any
 import torch
 from torch import nn
 
-from nvalchemi_models._kernels.fastf32.linear.plan import _TensorGuard
-from nvalchemi_models._kernels.fastf32.validation import check_guard_versions
+from nvalchemi_models._kernels.fastf32.validation import (
+    ParameterBinding,
+    TensorGuard,
+    is_compiler_visible_tracing,
+)
 from nvalchemi_models.models.pet._kernels.attention._backends import backend_for
 from nvalchemi_models.models.pet._kernels.attention._ops import (
     GEMM_SCHEMES,
@@ -39,8 +42,8 @@ class FusedPETAttention(nn.Module):
 
     Use :meth:`from_attention` to prepare and configure the module. The two
     linear layers keep their original names so state-dict keys stay the same.
-    Copies share the packed weights, and version counters detect changes to
-    the source weights and biases.
+    Copies share the packed weights. Parameter bindings detect replaced or
+    modified source weights and biases during eager calls and copying.
 
     The module targets FP32 accuracy for inference, including first derivatives
     for forces and stress. Training, weight gradients, second derivatives,
@@ -158,9 +161,24 @@ class FusedPETAttention(nn.Module):
 
     def _register_guard_sentinels(self) -> None:
         """Save markers for detecting changes to the source weights and biases."""
+        self._parameter_bindings = (
+            ParameterBinding.capture(self.input_linear.weight, self.input_linear.bias),
+            ParameterBinding.capture(self.output_linear.weight, self.output_linear.bias),
+        )
         for index, source in enumerate(self._guarded_sources()):
-            marker = _TensorGuard.capture(f"attention source {index}", source).version_sentinel
+            marker = TensorGuard.capture(f"attention source {index}", source).version_sentinel
             self.register_buffer(f"_version_sentinel_{index}", marker, persistent=False)
+
+    def _check_parameter_bindings(self) -> None:
+        for binding, linear in zip(
+            self._parameter_bindings, (self.input_linear, self.output_linear), strict=True
+        ):
+            binding.check_tensors(
+                linear.weight,
+                linear.bias,
+                adapter_name=type(self).__name__,
+                rebuild="rebuild it with from_attention()",
+            )
 
     def _guard_sentinels(self) -> list[torch.Tensor]:
         return [
@@ -173,7 +191,7 @@ class FusedPETAttention(nn.Module):
 
         Register new version checks against the copy's weights and biases.
         """
-        check_guard_versions(self._guarded_sources(), self._guard_sentinels())
+        self._check_parameter_bindings()
         clone = type(self).__new__(type(self))
         memo[id(self)] = clone
         # A partial copy must never release the original's plan reference.
@@ -346,6 +364,8 @@ class FusedPETAttention(nn.Module):
         return center, rows
 
     def _check_call(self, tokens: torch.Tensor, double_backward: bool) -> None:
+        if not is_compiler_visible_tracing():
+            self._check_parameter_bindings()
         if double_backward:
             raise RuntimeError(
                 "FusedPETAttention supports only first derivatives (double_backward=False); "
