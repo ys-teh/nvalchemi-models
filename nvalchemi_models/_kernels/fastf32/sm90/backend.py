@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+from nvalchemi_models._kernels.fastf32.fp16x3._backend_contract import FP16x3Backend
 from nvalchemi_models._kernels.fastf32.linear._backend_contract import BackendSpec
 from nvalchemi_models._kernels.fastf32.registry import SM90
 
@@ -16,4 +17,12 @@ BACKEND = BackendSpec(
     persistent_cta_caps=((32, 4), (64, 4)),
 )
 
-__all__ = ("BACKEND",)
+FP16X3_BACKEND = FP16x3Backend(
+    name="fp16x3_wgmma_sm90",
+    capability=(9, 0),
+    module="nvalchemi_models._kernels.fastf32.sm90.wgmma_fp16x3",
+    entry="gemm_fp16x3_wgmma",
+    gated="nvalchemi_models._kernels.fastf32.sm90.wgmma_fp16x3_swiglu",
+)
+
+__all__ = ("BACKEND", "FP16X3_BACKEND")
